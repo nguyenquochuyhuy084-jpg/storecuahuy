@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HuyStore - Quản lý & Đồng bộ Danh mục</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; padding: 16px; background: #0f172a; color: #f8fafc; }
+    .container { max-width: 680px; margin: 0 auto; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    h2, h3 { margin: 0 0 12px; font-size: 18px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    input, button { padding: 10px 12px; border-radius: 8px; border: 1px solid #475569; font-size: 14px; }
+    input { background: #0f172a; color: #f8fafc; flex: 1; min-width: 140px; }
+    button { background: #2563eb; color: #fff; border: none; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #475569; }
+    button.danger { background: #dc2626; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .status { font-size: 13px; color: #94a3b8; margin-top: 8px; }
+    .status.ok { color: #4ade80; }
+    .status.err { color: #f87171; }
+    .cat-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 12px; background: #0f172a; border: 1px solid #334155; border-radius: 10px; margin-bottom: 8px; }
+    .cat-info { flex: 1; }
+    .cat-name { font-weight: 700; font-size: 15px; }
+    .cat-meta { font-size: 12px; color: #94a3b8; margin-top: 2px; }
+    .cat-actions { display: flex; gap: 6px; }
+    .cat-actions button { padding: 6px 10px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h2>Trạng thái kết nối Firebase</h2>
+      <div id="authStatus" class="status">Đang kiểm tra đăng nhập...</div>
+      <div class="row" style="margin-top: 10px;">
+        <input id="adminEmail" type="email" placeholder="Email Admin Firebase" />
+        <input id="adminPass" type="password" placeholder="Mật khẩu Admin" />
+        <button id="btnLogin" type="button">Đăng nhập Admin</button>
+        <button id="btnLogout" type="button" class="secondary" style="display:none;">Đăng xuất</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 id="formTitle">Thêm danh mục mới</h3>
+      <div class="row">
+        <input id="catName" type="text" placeholder="Tên danh mục (VD: Acc Liên Quân)" />
+        <input id="catDesc" type="text" placeholder="Mô tả ngắn (không bắt buộc)" />
+        <input id="catOrder" type="number" placeholder="Thứ tự (0, 1, 2...)" style="max-width: 130px;" />
+      </div>
+      <div class="row" style="margin-top: 10px;">
+        <button id="btnSaveCat" type="button">Lưu danh mục</button>
+        <button id="btnCancelEdit" type="button" class="secondary" style="display:none;">Hủy sửa</button>
+      </div>
+      <div id="toastMsg" class="status"></div>
+    </div>
+
+    <div class="card">
+      <h3>Danh sách danh mục (Tự động đồng bộ giữa các máy)</h3>
+      <div id="categoryList">Đang tải danh mục...</div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import {
+      getDatabase,
+      ref,
+      set,
+      update,
+      remove,
+      onValue
+    } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+    import {
+      getAuth,
+      onAuthStateChanged,
+      signInWithEmailAndPassword,
+      signOut
+    } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyCpPSwLDxZwwjEcJODwKFgtv4YaINlVMWY",
+      authDomain: "huystorevn.firebaseapp.com",
+      databaseURL: "https://huystorevn-default-rtdb.asia-southeast1.firebasedatabase.app",
+      projectId: "huystorevn",
+      storageBucket: "huystorevn.firebasestorage.app",
+      messagingSenderId: "459631385845",
+      appId: "1:459631385845:web:53dfa86d50ef35efcaf9bc",
+      measurementId: "G-XHEGS46VT6"
+    };
+
+    const ADMIN_UID = "W4AP6EPMEWWQWFkmBH42ImU7aKJ2";
+
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+    const auth = getAuth(app);
+
+    const categoriesRef = ref(db, "huystore_v10_shared/categories");
+    const sharedMetaRef = ref(db, "huystore_v10_shared/updatedAt");
+
+    let categoriesCache = [];
+    let editingCategoryId = null;
+
+    const authStatusEl = document.getElementById("authStatus");
+    const toastMsgEl = document.getElementById("toastMsg");
+    const categoryListEl = document.getElementById("categoryList");
+    const formTitleEl = document.getElementById("formTitle");
+    const catNameInput = document.getElementById("catName");
+    const catDescInput = document.getElementById("catDesc");
+    const catOrderInput = document.getElementById("catOrder");
+    const btnSaveCat = document.getElementById("btnSaveCat");
+    const btnCancelEdit = document.getElementById("btnCancelEdit");
+    const btnLogin = document.getElementById("btnLogin");
+    const btnLogout = document.getElementById("btnLogout");
+
+    function showToast(msg, isError = false) {
+      toastMsgEl.textContent = msg;
+      toastMsgEl.className = "status " + (isError ? "err" : "ok");
+    }
+
+    function slugifyId(text) {
+      const clean = String(text || "")
+        .normalize("NFD")
+        .replace(/[̀-ͯ]/g, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+      return `${clean || "cat"}-${Date.now().toString(36)}`;
+    }
+
+    function assertAdminCanWrite() {
+      const user = auth.currentUser;
+      if (!user) {
+        throw new Error("Bạn chưa đăng nhập Firebase Authentication.");
+      }
+      if (user.uid !== ADMIN_UID) {
+        throw new Error("Tài khoản hiện tại không khớp UID Admin.");
+      }
+      return user;
+    }
+
+    function subscribeCategories(onRender) {
+      return onValue(
+        categoriesRef,
+        (snapshot) => {
+          const raw = snapshot.val() || {};
+          categoriesCache = Object.entries(raw)
+            .map(([key, val]) => ({
+              id: val?.id || key,
+              name: val?.name || "",
+              description: val?.description || "",
+              order: Number.isFinite(Number(val?.order)) ? Number(val.order) : 999,
+              updatedAt: Number(val?.updatedAt || 0),
+              updatedBy: val?.updatedBy || ""
+            }))
+            .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name, "vi"));
+
+          if (typeof onRender === "function") {
+            onRender(categoriesCache);
+          }
+        },
+        (err) => {
+          categoryListEl.innerHTML = `<div class="status err">Lỗi đọc danh mục: ${err.message}</div>`;
+        }
+      );
+    }
+
+    async function addCategory({ name, description = "", order = 0 }) {
+      const adminUser = assertAdminCanWrite();
+      const cleanName = String(name || "").trim();
+      if (!cleanName) throw new Error("Tên danh mục không được để trống.");
+
+      const id = slugifyId(cleanName);
+      const now = Date.now();
+      const payload = {
+        id,
+        name: cleanName,
+        description: String(description || "").trim(),
+        order: Number(order) || 0,
+        updatedAt: now,
+        updatedBy: adminUser.uid
+      };
+
+      await set(ref(db, `huystore_v10_shared/categories/${id}`), payload);
+      await set(sharedMetaRef, now);
+      return payload;
+    }
+
+    async function editCategory(categoryId, { name, description, order }) {
+      const adminUser = assertAdminCanWrite();
+      if (!categoryId) throw new Error("Thiếu mã danh mục cần sửa.");
+
+      const updates = {
+        updatedAt: Date.now(),
+        updatedBy: adminUser.uid
+      };
+
+      if (typeof name === "string") {
+        const cleanName = name.trim();
+        if (!cleanName) throw new Error("Tên danh mục không được để trống.");
+        updates.name = cleanName;
+      }
+      if (typeof description === "string") {
+        updates.description = description.trim();
+      }
+      if (order !== undefined && order !== null && order !== "") {
+        updates.order = Number(order) || 0;
+      }
+
+      await update(ref(db, `huystore_v10_shared/categories/${categoryId}`), updates);
+      await set(sharedMetaRef, updates.updatedAt);
+    }
+
+    async function deleteCategory(categoryId) {
+      const adminUser = assertAdminCanWrite();
+      if (!categoryId) throw new Error("Thiếu mã danh mục cần xóa.");
+
+      const now = Date.now();
+      await remove(ref(db, `huystore_v10_shared/categories/${categoryId}`));
+      await set(sharedMetaRef, now);
+      return { deletedId: categoryId, updatedBy: adminUser.uid };
+    }
+
+    function resetForm() {
+      editingCategoryId = null;
+      formTitleEl.textContent = "Thêm danh mục mới";
+      catNameInput.value = "";
+      catDescInput.value = "";
+      catOrderInput.value = "";
+      btnCancelEdit.style.display = "none";
+    }
+
+    function renderCategories(list) {
+      if (!list.length) {
+        categoryListEl.innerHTML = `<div class="status">Chưa có danh mục nào.</div>`;
+        return;
+      }
+
+      const isAdmin = auth.currentUser?.uid === ADMIN_UID;
+      categoryListEl.innerHTML = "";
+
+      list.forEach((item) => {
+        const row = document.createElement("div");
+        row.className = "cat-item";
+
+        const info = document.createElement("div");
+        info.className = "cat-info";
+        info.innerHTML = `
+          <div class="cat-name">${item.name}</div>
+          <div class="cat-meta">${item.description || "Không có mô tả"} • Thứ tự: ${item.order}</div>
+        `;
+        row.appendChild(info);
+
+        if (isAdmin) {
+          const actions = document.createElement("div");
+          actions.className = "cat-actions";
+
+          const editBtn = document.createElement("button");
+          editBtn.type = "button";
+          editBtn.className = "secondary";
+          editBtn.textContent = "Sửa";
+          editBtn.onclick = () => {
+            editingCategoryId = item.id;
+            formTitleEl.textContent = `Đang sửa: ${item.name}`;
+            catNameInput.value = item.name;
+            catDescInput.value = item.description || "";
+            catOrderInput.value = item.order;
+            btnCancelEdit.style.display = "inline-block";
+            catNameInput.focus();
+          };
+
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "danger";
+          delBtn.textContent = "Xóa";
+          delBtn.onclick = async () => {
+            if (!confirm(`Xóa danh mục "${item.name}"?`)) return;
+            try {
+              await deleteCategory(item.id);
+              if (editingCategoryId === item.id) resetForm();
+              showToast(`Đã xóa danh mục "${item.name}".`);
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          };
+
+          actions.appendChild(editBtn);
+          actions.appendChild(delBtn);
+          row.appendChild(actions);
+        }
+
+        categoryListEl.appendChild(row);
+      });
+    }
+
+    btnSaveCat.addEventListener("click", async () => {
+      try {
+        btnSaveCat.disabled = true;
+        const payload = {
+          name: catNameInput.value,
+          description: catDescInput.value,
+          order: catOrderInput.value
+        };
+
+        if (editingCategoryId) {
+          await editCategory(editingCategoryId, payload);
+          showToast("Đã cập nhật danh mục và đồng bộ sang các máy.");
+        } else {
+          await addCategory(payload);
+          showToast("Đã thêm danh mục mới và đồng bộ sang các máy.");
+        }
+        resetForm();
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        btnSaveCat.disabled = false;
+      }
+    });
+
+    btnCancelEdit.addEventListener("click", resetForm);
+
+    btnLogin.addEventListener("click", async () => {
+      const email = document.getElementById("adminEmail").value.trim();
+      const pass = document.getElementById("adminPass").value;
+      if (!email || !pass) {
+        showToast("Nhập đủ email và mật khẩu Admin.", true);
+        return;
+      }
+      try {
+        await signInWithEmailAndPassword(auth, email, pass);
+        showToast("Đăng nhập thành công.");
+      } catch (err) {
+        showToast("Lỗi đăng nhập: " + err.message, true);
+      }
+    });
+
+    btnLogout.addEventListener("click", async () => {
+      await signOut(auth);
+      showToast("Đã đăng xuất.");
+    });
+
+    let unsubscribeCategories = null;
+    onAuthStateChanged(auth, (user) => {
+      if (user) {
+        const isAdmin = user.uid === ADMIN_UID;
+        authStatusEl.textContent = isAdmin
+          ? `Đã đăng nhập Admin (${user.email || user.uid})`
+          : `Đã đăng nhập khách (${user.email || user.uid}) - Chỉ có quyền xem`;
+        authStatusEl.className = "status " + (isAdmin ? "ok" : "err");
+        btnLogout.style.display = "inline-block";
+
+        if (!unsubscribeCategories) {
+          unsubscribeCategories = subscribeCategories(renderCategories);
+        } else {
+          renderCategories(categoriesCache);
+        }
+      } else {
+        authStatusEl.textContent = "Chưa đăng nhập Firebase Auth (cần đăng nhập để đọc/ghi danh mục).";
+        authStatusEl.className = "status err";
+        btnLogout.style.display = "none";
+        if (unsubscribeCategories) {
+          unsubscribeCategories();
+          unsubscribeCategories = null;
+        }
+        categoryListEl.innerHTML = `<div class="status">Vui lòng đăng nhập để xem và quản lý danh mục.</div>`;
+      }
+    });
+  </script>
+</body>
+</html>
+      authStatusEl.textContent = isAdmin
+          ? `Đã đăng nhập Admin (${user.email || user.uid})`
+          : `Đã đăng nhập khách (${user.email || user.uid}) - Chỉ có quyền xem`;
+        authStatusEl.className = "status " + (isAdmin ? "ok" : "err");
+        btnLogout.style.display = "inline-block";
+
+        if (!unsubscribeCategories) {
+          unsubscribeCategories = subscribeCategories(rende
